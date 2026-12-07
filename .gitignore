@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# 环境变量与密钥
+.env
+.env.*
+*.key
+
+# 系统文件
+.DS_Store
+
+# 编辑器临时文件
+.*.swp
+.*.swo
+.*.vON*

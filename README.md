@@ -38,6 +38,10 @@ python agent.py
 | 越位规则是什么 | router → tutor | LLM 直接回答 |
 | 2022年世界杯冠军是谁 | router → tool → tutor | 回答含知识库内容（阿根廷/点球） |
 
+## 在线体验
+
+https://football-agent-extqv7qucak5uoqvub8nbk.streamlit.app
+
 ## 技术栈
 
 Python 3.10+ / LangGraph（State-Node-Edge-条件边） / DeepSeek API（OpenAI 兼容接口）
