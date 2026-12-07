@@ -1,46 +1,66 @@
 import json
 import os
 from typing import TypedDict
+
+import numpy as np
 from openai import OpenAI
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 from langgraph.graph import StateGraph, START, END
 from langgraph.errors import GraphRecursionError
+
+from knowledge_base import FOOTBALL_KNOWLEDGE
+
+# 优先用 embedding 模型做语义检索；未安装时回退到 TF-IDF
+try:
+    from sentence_transformers import SentenceTransformer
+    _HAS_EMBEDDING = True
+except ImportError:
+    _HAS_EMBEDDING = False
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.metrics.pairwise import cosine_similarity
 
 client = OpenAI(
     api_key=os.getenv("DEEPSEEK_API_KEY"),
     base_url="https://api.deepseek.com",
 )
 
-# ===== 工具的真实实现（代码负责执行） =====
-# 方案C：检索方式从"关键词精确匹配"升级为"字符级 TF-IDF 相似度"
-# 生产级方案 = embedding 模型 + 向量数据库；本方案检索管线一致，向量化的实现不同
-FOOTBALL_DB = {
-    "世界杯冠军": "2022年世界杯冠军是阿根廷（决赛点球战胜法国），2018年是法国。",
-    "金球奖": "2023年金球奖得主是梅西（第8次），2022年是本泽马。",
-    "欧冠冠军": "2023-24赛季欧冠冠军是皇家马德里（第15次夺冠）。",
-}
+# ===== 语义检索器 =====
+# 小规模验证版：BGE embedding 向量化 + 余弦相似度检索
+# 后续升级：向量数据库（Chroma）+ 混合检索（BM25 + 向量）+ 重排（rerank）
+EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5"   # 中文语义检索轻量模型，约 95MB
+SIM_THRESHOLD = 0.30                          # 归一化余弦相似度低于它 = 检索失败
 
-_keys = list(FOOTBALL_DB.keys())
-_vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(1, 2))
-_matrix = _vectorizer.fit_transform(_keys)          # 启动时把知识库向量化一次
+_DOCS = [item["content"] for item in FOOTBALL_KNOWLEDGE]
 
-SIM_THRESHOLD = 0.15                                # 相似度低于它 = 检索失败
+if _HAS_EMBEDDING:
+    _model = SentenceTransformer(EMBEDDING_MODEL)
+    _doc_emb = _model.encode(_DOCS, normalize_embeddings=True)  # 启动时把知识库向量化一次
 
-def lookup_db(query: str) -> str:
-    """工具函数：语义检索知识库，取相似度最高的一条；低于阈值视为查不到"""
-    sims = cosine_similarity(_vectorizer.transform([query]), _matrix)[0]
-    best = int(sims.argmax())
-    if sims[best] < SIM_THRESHOLD:
-        return "资料库里没找到"
-    return FOOTBALL_DB[_keys[best]]
+    def lookup_db(query: str) -> str:
+        """语义检索：取相似度最高的一条；低于阈值视为查不到"""
+        q = _model.encode([query], normalize_embeddings=True)[0]
+        sims = q @ _doc_emb.T
+        best = int(sims.argmax())
+        if sims[best] < SIM_THRESHOLD:
+            return "资料库里没找到"
+        return _DOCS[best]
+else:
+    # 未安装 embedding 库时的降级方案：字符级 TF-IDF
+    _vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(1, 2))
+    _matrix = _vectorizer.fit_transform(_DOCS)
+
+    def lookup_db(query: str) -> str:
+        sims = cosine_similarity(_vectorizer.transform([query]), _matrix)[0]
+        best = int(sims.argmax())
+        if sims[best] < 0.15:
+            return "资料库里没找到"
+        return _DOCS[best]
 
 # ===== 方案B：Function Calling 的工具清单（给模型看的说明书） =====
 TOOLS = [{
     "type": "function",
     "function": {
         "name": "lookup_football",
-        "description": "查询足球精确数据（世界杯冠军、金球奖得主、欧冠冠军等）。常识性问题不需要调用。",
+        "description": "查询足球知识库中的精确信息（世界杯/欧冠冠军、金球奖、球员成就、比赛规则等）。常识性问题不需要调用。",
         "parameters": {
             "type": "object",
             "properties": {
