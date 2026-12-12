@@ -1,47 +1,99 @@
-# Football Agent — 足球知识专家
+# Football Agent — 足球知识问答 Agent
 
-一个基于 **LangGraph + DeepSeek** 的最小可运行 AI Agent：模型自主判断用户意图，动态选择回答路径；当问题需要精确数据时，自动调用工具查询本地知识库后作答。
+一个基于 **LangGraph + DeepSeek** 的 RAG 系统，实现「语义检索 → 重排精排 → 生成」的完整链路，支持时间消歧、防幻觉、流式输出，并配有完整的评测体系。
 
-## 项目架构
+## 核心特性
+
+- **语义检索**：BGE embedding 向量召回，理解语义而非字面匹配（"去年世界杯" ≈ "2022 世界杯"）
+- **重排精排**：bge-reranker 交叉编码器精排，检索准确率从 **76.2% 提升到 100%**
+- **时间消歧**：注入当前日期 + 相对时间改写，正确回答"上届/去年"类问题
+- **防幻觉**：严格基于检索结果回答，RAGAS 忠实度（faithfulness）0.748
+- **流式输出**：SSE 协议逐 token 返回，前端逐字渲染
+- **完整评测**：检索层评测（`eval.py`）+ 端到端评测（`ragas_eval.py`）
+
+## 架构
 
 ```mermaid
-graph TD
-    START([用户输入]) --> ROUTER{router: 模型判断意图}
-    ROUTER -->|闲聊| SMALLTALK[smalltalk 固定问候]
-    ROUTER -->|可直接回答| TUTOR[tutor: LLM 生成回答]
-    ROUTER -->|需精确数据| TOOL[tool: 查询知识库]
-    TOOL --> TUTOR
-    SMALLTALK --> END2([回答用户])
-    TUTOR --> END2
+flowchart LR
+    A[浏览器 HTML 前端] -->|POST /chat/stream| B[FastAPI api.py]
+    B --> C[Query 改写<br/>时间消歧]
+    C --> D[向量召回<br/>BGE embedding]
+    D --> E[重排精排<br/>bge-reranker]
+    E --> F[DeepSeek 生成<br/>stream]
+    F -->|SSE 逐 token| A
 ```
 
-## 核心机制
+检索采用**两段式**：先用 BGE embedding 粗筛 top-k 候选，再用 reranker 交叉编码器对候选精排，兼顾效率与精度。
 
-- **条件边路由**：router 节点调用 LLM 将用户输入分类为 `smalltalk / answer / lookup`，LangGraph 条件边据此动态跳转——Agent 的"自主决定"发生在这里
-- **工具调用**：`lookup` 路径先查本地知识库，将检索结果注入提示词（简化版 RAG），由 LLM 组织最终答案
-- **抑制幻觉**：system 提示词强制"资料里没有就直说不知道"，避免模型编造事实
+## 评测结果
+
+**检索层评测**（21 条评测集，含换说法、昵称、无关问题负例）：
+
+| 策略 | 准确率 |
+|---|---|
+| 纯向量 top-1 | 76.2% |
+| 向量 + rerank | **100%** |
+
+**端到端评测**（RAGAS，18 条正例）：
+
+| 指标 | 分数 |
+|---|---|
+| context_recall（召回率） | 1.000 |
+| answer_relevancy（相关性） | 0.804 |
+| faithfulness（忠实度） | 0.748 |
 
 ## 快速开始
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+# 1. 安装依赖
 pip install -r requirements.txt
-export DEEPSEEK_API_KEY="你的key"   # https://platform.deepseek.com 申请
+
+# 2. 设置环境变量
+export DEEPSEEK_API_KEY="你的key"      # https://platform.deepseek.com 申请
+export HF_HUB_OFFLINE=1                 # 模型已缓存时，离线加载更快
+
+# 3. 启动服务
+uvicorn api:app
+
+# 4. 浏览器访问 http://127.0.0.1:8000 开始对话
+```
+
+也可以直接在终端跑命令行版本：
+
+```bash
 python agent.py
 ```
 
-## 测试用例
+## API
 
-| 输入 | 预期路径 | 验证点 |
+| 方法 | 路径 | 说明 |
 |---|---|---|
-| 你好 | router → smalltalk | 固定问候，不消耗生成 |
-| 越位规则是什么 | router → tutor | LLM 直接回答 |
-| 2022年世界杯冠军是谁 | router → tool → tutor | 回答含知识库内容（阿根廷/点球） |
+| GET | `/` | 聊天前端页面 |
+| GET | `/health` | 健康检查 |
+| POST | `/chat` | 单轮问答（非流式） |
+| POST | `/chat/stream` | 流式问答（SSE） |
 
-## 在线体验
+请求体：
 
-https://football-agent-extqv7qucak5uoqvub8nbk.streamlit.app
+```json
+{ "question": "上届世界杯冠军是谁", "history": [] }
+```
+
+## 项目结构
+
+```
+football-agent/
+├── agent.py            # Agent 核心：LangGraph 状态图 + 两段式检索
+├── knowledge_base.py   # 足球知识库（16 条结构化知识）
+├── api.py              # FastAPI 服务（REST + SSE 流式）
+├── static/index.html   # Web 聊天前端
+├── eval.py             # 检索层评测（纯向量 vs rerank）
+├── eval_dataset.json   # 评测集（21 条）
+├── ragas_eval.py       # RAGAS 端到端评测
+├── test_lookup.py      # 检索效果调试脚本
+└── requirements.txt    # 依赖清单
+```
 
 ## 技术栈
 
-Python 3.10+ / LangGraph（State-Node-Edge-条件边） / DeepSeek API（OpenAI 兼容接口）
+Python / LangGraph / DeepSeek API / BGE embedding / bge-reranker / FastAPI / SSE / RAGAS
