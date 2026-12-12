@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime
 from typing import TypedDict
 
 import numpy as np
@@ -11,7 +12,7 @@ from knowledge_base import FOOTBALL_KNOWLEDGE
 
 # 优先用 embedding 模型做语义检索；未安装时回退到 TF-IDF
 try:
-    from sentence_transformers import SentenceTransformer
+    from sentence_transformers import SentenceTransformer, CrossEncoder
     _HAS_EMBEDDING = True
 except ImportError:
     _HAS_EMBEDDING = False
@@ -23,25 +24,46 @@ client = OpenAI(
     base_url="https://api.deepseek.com",
 )
 
-# ===== 语义检索器 =====
-# 小规模验证版：BGE embedding 向量化 + 余弦相似度检索
-# 后续升级：向量数据库（Chroma）+ 混合检索（BM25 + 向量）+ 重排（rerank）
-EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5"   # 中文语义检索轻量模型，约 95MB
-SIM_THRESHOLD = 0.30                          # 归一化余弦相似度低于它 = 检索失败
+# ===== 语义检索器（两段式：向量召回 + rerank 精排） =====
+# 第一段：BGE embedding 把 query 和知识库都变成向量，粗筛出 top-k 候选
+# 第二段：bge-reranker 交叉编码器对 top-k 精排，取最相关的一条
+# 后续升级：向量数据库（Chroma）+ 混合检索（BM25 + 向量）
+EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5"   # 召回模型，约 95MB
+RERANK_MODEL = "BAAI/bge-reranker-base"      # 精排模型，约 1.1GB
+SIM_THRESHOLD = 0.30                          # 向量粗筛阈值：低于它 = 检索失败
+RERANK_TOP_K = 5                              # 召回给 reranker 的候选条数
 
 _DOCS = [item["content"] for item in FOOTBALL_KNOWLEDGE]
 
 if _HAS_EMBEDDING:
     _model = SentenceTransformer(EMBEDDING_MODEL)
-    _doc_emb = _model.encode(_DOCS, normalize_embeddings=True)  # 启动时把知识库向量化一次
+    _doc_emb = _model.encode(_DOCS, normalize_embeddings=True)  # 启动时向量化一次
+
+    # reranker 模型下载/加载失败时，优雅降级为纯向量检索
+    try:
+        _reranker = CrossEncoder(RERANK_MODEL)
+        _HAS_RERANK = True
+    except Exception:
+        _reranker = None
+        _HAS_RERANK = False
 
     def lookup_db(query: str) -> str:
-        """语义检索：取相似度最高的一条；低于阈值视为查不到"""
+        """两段式检索：向量召回 top-k，再 rerank 精排；低于阈值视为查不到"""
         q = _model.encode([query], normalize_embeddings=True)[0]
         sims = q @ _doc_emb.T
-        best = int(sims.argmax())
-        if sims[best] < SIM_THRESHOLD:
+        top_idx = np.argsort(sims)[::-1][:RERANK_TOP_K]
+
+        # 粗筛：最高向量分都低于阈值，说明库里没有相关条目
+        if sims[top_idx[0]] < SIM_THRESHOLD:
             return "资料库里没找到"
+
+        # 精排：reranker 对 top-k 重排，取最相关的一条
+        if _HAS_RERANK:
+            pairs = [[query, _DOCS[i]] for i in top_idx]
+            scores = _reranker.predict(pairs)
+            best = int(top_idx[int(np.argmax(scores))])
+        else:
+            best = int(top_idx[0])
         return _DOCS[best]
 else:
     # 未安装 embedding 库时的降级方案：字符级 TF-IDF
@@ -79,9 +101,14 @@ class State(TypedDict):
     tool_call: dict
     history: list
 
+# 注入当前日期，帮助模型消解"去年/今年/上届"这类相对时间
+CURRENT_DATE = datetime.now().strftime("%Y年%m月%d日")
+
 SYSTEM = (
+    f"今天是{CURRENT_DATE}。"
     "你是一位足球知识专家，回答不超过 5 句话。"
-    "涉及精确数据时用工具查询；工具查不到就直说不知道，绝不编造。"
+    "涉及精确数据时用工具查询；查询时把相对时间（如'去年''上届'）换算成具体年份再查；"
+    "工具查不到就直说不知道，绝不编造。"
 )
 
 # ===== agent 节点：思考——直接答，还是发起工具调用 =====
