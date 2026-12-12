@@ -11,6 +11,8 @@
 import os
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 import agent
@@ -18,6 +20,14 @@ import agent
 app = FastAPI(
     title="Football Agent API",
     description="足球知识问答 Agent 的 REST API（LangGraph + BGE 检索 + rerank 精排）",
+)
+
+# 允许跨域，方便前端（同源或直接打开 HTML）调用
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -28,6 +38,13 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     answer: str
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    """返回聊天前端页面"""
+    with open(os.path.join(os.path.dirname(__file__), "static", "index.html"), encoding="utf-8") as f:
+        return f.read()
 
 
 @app.get("/health")
