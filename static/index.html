@@ -102,7 +102,7 @@
   const question = document.getElementById('question');
   const send = document.getElementById('send');
 
-  function addMessage(role, text) {
+  function addMessage(role) {
     const div = document.createElement('div');
     div.className = 'msg ' + role;
     const roleLabel = document.createElement('div');
@@ -110,29 +110,57 @@
     roleLabel.textContent = role === 'user' ? '我' : 'Football Agent';
     div.appendChild(roleLabel);
     const content = document.createElement('div');
-    content.textContent = text;
     div.appendChild(content);
     chat.appendChild(div);
     chat.scrollTop = chat.scrollHeight;
+    return content;
   }
 
   async function ask() {
     const q = question.value.trim();
     if (!q) return;
-    addMessage('user', q);
+    addMessage('user').textContent = q;
     question.value = '';
     send.disabled = true;
     send.textContent = '思考中…';
     try {
-      const resp = await fetch('/chat', {
+      const resp = await fetch('/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: q, history: [] })
       });
-      const data = await resp.json();
-      addMessage('assistant', data.answer || '（出错了）');
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      const content = addMessage('assistant');
+      let full = '';
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (line.startsWith('data: ')) {
+            const payload = line.slice(6);
+            if (payload === '[DONE]') continue;
+            try {
+              const obj = JSON.parse(payload);
+              if (obj.token) {
+                full += obj.token;
+                content.textContent = full;
+                chat.scrollTop = chat.scrollHeight;
+              } else if (obj.error) {
+                content.textContent = '出错了：' + obj.error;
+              }
+            } catch (e) {}
+          }
+        }
+      }
+      if (!full) content.textContent = '（无内容）';
     } catch (e) {
-      addMessage('assistant', '请求失败：' + e.message);
+      addMessage('assistant').textContent = '请求失败：' + e.message;
     } finally {
       send.disabled = false;
       send.textContent = '发送';

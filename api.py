@@ -8,11 +8,12 @@
          -H "Content-Type: application/json" \
          -d '{"question":"上届世界杯冠军是谁"}'
 """
+import json
 import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 import agent
@@ -66,6 +67,60 @@ def chat(req: ChatRequest):
         config={"recursion_limit": 10},
     )
     return ChatResponse(answer=result["answer"])
+
+
+@app.post("/chat/stream")
+async def chat_stream(req: ChatRequest):
+    """流式问答：先改写相对时间 + 检索，再流式生成"""
+    # 1. 时间消歧：用 LLM 把"上届/去年"等相对时间改写成具体年份
+    rewritten = req.question
+    try:
+        r = agent.client.chat.completions.create(
+            model="deepseek-chat",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        f"今天是{agent.CURRENT_DATE}。"
+                        "注意：2026 年美加墨世界杯已于 2026 年举行，是最近一届世界杯。"
+                        "把用户问题中的相对时间（如'上届''去年''最近'）改写成具体年份。"
+                        "只输出改写后的问题，不要任何解释；没有相对时间就原样输出。"
+                    ),
+                },
+                {"role": "user", "content": req.question},
+            ],
+        )
+        if r.choices and r.choices[0].message.content:
+            rewritten = r.choices[0].message.content.strip()
+    except Exception:
+        pass
+
+    # 2. 用改写后的 query 检索
+    ctx = agent.lookup_db(rewritten)
+    contexts = [] if ctx == "资料库里没找到" else [ctx]
+
+    async def generate():
+        messages = [{"role": "system", "content": agent.SYSTEM}] + req.history
+        content = req.question
+        if contexts:
+            content += f"\n\n[工具查询结果] {contexts[0]}"
+        messages.append({"role": "user", "content": content})
+
+        try:
+            stream = agent.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=messages,
+                stream=True,
+            )
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    token = chunk.choices[0].delta.content
+                    yield f"data: {json.dumps({'token': token}, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
 
 
 if __name__ == "__main__":
