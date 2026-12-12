@@ -1,0 +1,23 @@
+[
+  {"question": "2022世界杯冠军是谁", "expected": "2022世界杯冠军"},
+  {"question": "2026世界杯冠军是哪个队", "expected": "2026世界杯冠军"},
+  {"question": "2018年世界杯冠军", "expected": "2018世界杯冠军"},
+  {"question": "2014年世界杯谁夺冠", "expected": "2014世界杯冠军"},
+  {"question": "2023年金球奖得主是谁", "expected": "2023金球奖"},
+  {"question": "2024年金球奖是谁拿的", "expected": "2024金球奖"},
+  {"question": "本泽马哪年拿的金球奖", "expected": "2022金球奖"},
+  {"question": "梅西拿了几个金球奖", "expected": "梅西成就"},
+  {"question": "C罗拿了几次金球奖", "expected": "C罗成就"},
+  {"question": "皇马一共拿了几个欧冠", "expected": "欧冠历史"},
+  {"question": "2023-24赛季欧冠冠军是哪个队", "expected": "2023-24欧冠冠军"},
+  {"question": "曼城第一次拿欧冠是哪年", "expected": "2022-23欧冠冠军"},
+  {"question": "什么是越位", "expected": "越位规则"},
+  {"question": "点球怎么判罚", "expected": "点球规则"},
+  {"question": "世界杯几年举办一次", "expected": "世界杯历史"},
+  {"question": "英超是什么联赛", "expected": "英超"},
+  {"question": "足球越位规则怎么理解", "expected": "越位规则"},
+  {"question": "梅球王生涯拿了几座金球", "expected": "梅西成就"},
+  {"question": "明天天气怎么样", "expected": null},
+  {"question": "今天股票涨了吗", "expected": null},
+  {"question": "怎么做好吃的红烧肉", "expected": null}
+]
