@@ -1,3 +1,15 @@
+import sys
+import locale
+
+# 兼容非 UTF-8 终端：强制 UTF-8，避免中文在 ascii locale 下报编码错误
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+try:
+    locale.setlocale(locale.LC_ALL, "en_US.UTF-8")
+except locale.Error:
+    pass
+
 import json
 import os
 from datetime import datetime
@@ -19,8 +31,12 @@ except ImportError:
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.metrics.pairwise import cosine_similarity
 
+_api_key = os.getenv("DEEPSEEK_API_KEY") or ""
+# 清理可能混入的非 ASCII 字符（中文/中文引号/全角字符），避免 header 编码报错
+_api_key = "".join(c for c in _api_key if ord(c) < 128).strip()
+
 client = OpenAI(
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
+    api_key=_api_key,
     base_url="https://api.deepseek.com",
 )
 
@@ -107,7 +123,9 @@ CURRENT_DATE = datetime.now().strftime("%Y年%m月%d日")
 SYSTEM = (
     f"今天是{CURRENT_DATE}。"
     "你是一位足球知识专家，回答不超过 5 句话。"
-    "涉及精确数据时用工具查询；查询时把相对时间（如'去年''上届'）换算成具体年份再查；"
+    "你的训练数据可能过时，涉及世界杯冠军、金球奖等具体事实，必须先调用工具查询知识库，"
+    "并优先相信工具结果，不要凭自己的记忆回答。"
+    "查询时把相对时间（如'上届''最近'）换算成具体年份再查；注意 2026 年美加墨世界杯已于 2026 年举行。"
     "工具查不到就直说不知道，绝不编造。"
 )
 
@@ -180,4 +198,6 @@ if __name__ == "__main__":
         except GraphRecursionError:
             print("助手: 循环步数超限，已强制终止本轮。\n")
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             print(f"本轮出错，已跳过：{e}\n")
