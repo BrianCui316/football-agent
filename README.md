@@ -9,6 +9,8 @@
 - **时间消歧**：注入当前日期 + 相对时间改写，正确回答"上届/去年"类问题
 - **防幻觉**：严格基于检索结果回答，RAGAS 忠实度（faithfulness）0.748
 - **流式输出**：SSE 协议逐 token 返回，前端逐字渲染
+- **联网搜索**：DeepSeek Search API，本地知识库查不到就联网兜底
+- **球员实时数据**：API-Football，结构化查询球员进球、助攻
 - **完整评测**：检索层评测（`eval.py`）+ 端到端评测（`ragas_eval.py`）
 
 ## 架构
@@ -16,14 +18,17 @@
 ```mermaid
 flowchart LR
     A[浏览器 HTML 前端] -->|POST /chat/stream| B[FastAPI api.py]
-    B --> C[Query 改写<br/>时间消歧]
-    C --> D[向量召回<br/>BGE embedding]
-    D --> E[重排精排<br/>bge-reranker]
-    E --> F[DeepSeek 生成<br/>stream]
-    F -->|SSE 逐 token| A
+    B --> C[Agent 工具选择]
+    C --> D[本地知识库<br/>BGE + rerank]
+    C --> E[联网搜索<br/>DeepSeek Search]
+    C --> F[球员数据<br/>API-Football]
+    D --> G[DeepSeek 生成]
+    E --> G
+    F --> G
+    G -->|SSE 逐 token| A
 ```
 
-检索采用**两段式**：先用 BGE embedding 粗筛 top-k 候选，再用 reranker 交叉编码器对候选精排，兼顾效率与精度。
+三层数据源各司其职：**本地知识库**提供精选稳定知识，**联网搜索**兜底静态事实（历史、规则），**球员数据 API**提供实时结构化数据（进球、助攻）。
 
 ## 评测结果
 
@@ -50,6 +55,7 @@ pip install -r requirements.txt
 
 # 2. 设置环境变量
 export DEEPSEEK_API_KEY="你的key"      # https://platform.deepseek.com 申请
+export API_FOOTBALL_KEY="你的key"      # 可选：球员实时数据（dashboard.api-football.com）
 export HF_HUB_OFFLINE=1                 # 模型已缓存时，离线加载更快
 
 # 3. 启动服务
@@ -96,4 +102,4 @@ football-agent/
 
 ## 技术栈
 
-Python / LangGraph / DeepSeek API / BGE embedding / bge-reranker / FastAPI / SSE / RAGAS
+Python / LangGraph / DeepSeek API / BGE embedding / bge-reranker / FastAPI / SSE / RAGAS / API-Football
