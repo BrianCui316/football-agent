@@ -107,7 +107,7 @@ def web_search(query: str) -> str:
         resp = requests.post(
             "https://api.deepseek.com/v1/tools/search",
             headers={"Authorization": f"Bearer {_api_key}", "Content-Type": "application/json"},
-            json={"query": search_query, "count": 3},
+            json={"query": search_query, "count": 3, "need_content": True},
             timeout=30,
         )
         resp.raise_for_status()
@@ -118,11 +118,45 @@ def web_search(query: str) -> str:
         parts = []
         for r in results:
             title = r.get("title", "")
-            summary = r.get("summary") or r.get("snippet", "")
-            parts.append(f"{title}: {summary[:200]}")
+            text = r.get("summary") or r.get("content") or r.get("snippet", "")
+            parts.append(f"{title}: {text[:600]}")
         return "\n".join(parts)
     except Exception as e:
         return f"联网搜索失败：{e}"
+
+# ===== 球员统计（API-Football）：结构化实时数据，联网搜索补不了的部分 =====
+def player_stats(query: str) -> str:
+    """查球员实时数据（API-Football），返回最近赛季的进球/助攻等结构化数据"""
+    api_key = os.getenv("API_FOOTBALL_KEY")
+    if not api_key:
+        return "未配置 API_FOOTBALL_KEY，无法查询球员实时数据"
+    try:
+        import requests
+        headers = {"x-apisports-key": api_key}
+        base = "https://v3.football.api-sports.io"
+        # 1. 搜球员，拿 id 和基本信息
+        r1 = requests.get(f"{base}/players", headers=headers, params={"search": query}, timeout=30)
+        players = r1.json().get("response", [])
+        if not players:
+            return f"未找到球员：{query}"
+        p = players[0]["player"]
+        pid, name, age = p["id"], p["name"], p.get("age", "?")
+        # 2. 查当前赛季（2026）统计
+        r2 = requests.get(f"{base}/players", headers=headers, params={"id": pid, "season": 2026}, timeout=30)
+        blocks = r2.json().get("response", [])
+        if not blocks:
+            return f"{name}（{age}岁）：暂无 2026 赛季数据"
+        lines = [f"{name}（{age}岁）2026 赛季统计："]
+        for b in blocks:
+            for stat in b.get("statistics", []):
+                league = stat.get("league", {}).get("name", "?")
+                apps = stat.get("games", {}).get("appearences", 0)
+                goals = stat.get("goals", {}).get("total", 0)
+                assists = stat.get("goals", {}).get("assists", 0)
+                lines.append(f"  {league}：出场{apps} 进球{goals} 助攻{assists}")
+        return "\n".join(lines)
+    except Exception as e:
+        return f"球员数据查询失败：{e}"
 
 # ===== Function Calling 的工具清单（给模型看的说明书） =====
 TOOLS = [
@@ -149,6 +183,20 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "搜索关键词，如：罗本退役时间"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "player_stats",
+            "description": "查询球员的实时比赛数据（进球数、助攻数等，来自足球数据 API）。用户问球员进了多少球、数据统计时使用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "球员名字，如：梅西、C罗"},
                 },
                 "required": ["query"],
             },
@@ -205,6 +253,8 @@ def tool_node(state: State) -> dict:
     query = state["tool_call"].get("query", "")
     if name == "web_search":
         result = web_search(query)
+    elif name == "player_stats":
+        result = player_stats(query)
     else:
         result = lookup_db(query)
         if result == "资料库里没找到":
