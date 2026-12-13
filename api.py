@@ -95,8 +95,12 @@ async def chat_stream(req: ChatRequest):
     except Exception:
         pass
 
-    # 2. 用改写后的 query 检索
+    # 2. 用改写后的 query 检索（本地优先，查不到联网兜底）
     ctx = agent.lookup_db(rewritten)
+    if ctx == "资料库里没找到":
+        ctx = agent.web_search(rewritten)
+        if ctx.startswith("未配置") or ctx.startswith("联网搜索失败"):
+            ctx = "资料库里没找到"
     contexts = [] if ctx == "资料库里没找到" else [ctx]
 
     async def generate():
