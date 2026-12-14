@@ -69,30 +69,6 @@ def chat(req: ChatRequest):
     return ChatResponse(answer=result["answer"])
 
 
-def _extract_player_name(question: str) -> str:
-    """用 LLM 判断问题是否在问球员数据，是则提取球员名"""
-    try:
-        r = agent.client.chat.completions.create(
-            model="deepseek-chat",
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "判断用户问题是否在询问某个足球球员的数据（进球数、助攻、出场次数等）。"
-                        "如果是，只输出该球员的名字（如：梅西、C罗）；如果不是，只输出「无」。"
-                    ),
-                },
-                {"role": "user", "content": question},
-            ],
-        )
-        name = (r.choices[0].message.content or "").strip()
-        if name and name != "无":
-            return name
-    except Exception:
-        pass
-    return ""
-
-
 @app.post("/chat/stream")
 async def chat_stream(req: ChatRequest):
     """流式问答：先改写相对时间 + 检索，再流式生成"""
@@ -119,16 +95,12 @@ async def chat_stream(req: ChatRequest):
     except Exception:
         pass
 
-    # 2. 检索：本地知识库 → 球员数据 → 联网搜索，三层依次兜底
+    # 2. 用改写后的 query 检索（本地优先，查不到联网兜底）
     ctx = agent.lookup_db(rewritten)
     if ctx == "资料库里没找到":
-        player_name = _extract_player_name(req.question)
-        if player_name:
-            ctx = agent.player_stats(player_name)
-        if ctx == "资料库里没找到" or ctx.startswith("未配置") or ctx.startswith("未找到球员") or ctx.startswith("球员数据查询失败"):
-            ctx = agent.web_search(rewritten)
-            if ctx.startswith("未配置") or ctx.startswith("联网搜索失败"):
-                ctx = "资料库里没找到"
+        ctx = agent.web_search(rewritten)
+        if ctx.startswith("未配置") or ctx.startswith("联网搜索失败"):
+            ctx = "资料库里没找到"
     contexts = [] if ctx == "资料库里没找到" else [ctx]
 
     async def generate():

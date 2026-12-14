@@ -124,30 +124,71 @@ def web_search(query: str) -> str:
     except Exception as e:
         return f"联网搜索失败：{e}"
 
-# ===== 球员统计（API-Football）：结构化实时数据，联网搜索补不了的部分 =====
+# ===== 球员统计（API-Football）：免费版仅支持 2022-2024 历史赛季 =====
+# 说明（踩坑记录，面试可讲）：
+#   1. API-Football 免费套餐查不到当前赛季（errors 提示 only 2022~2024）；
+#   2. /players 的 search 参数必须搭配 team 或 league 一起用，否则报错；
+#   3. search 参数不接受连字符（如 Al-Nassr 要写成 Al Nassr）。
+# 因此这里维护「球员 → 所在球队(2024赛季)」映射，走 team 参数查历史赛季数据。
+PLAYER_INFO = {
+    "梅西": ("Lionel Messi", "Inter Miami", "Messi"),
+    "messi": ("Lionel Messi", "Inter Miami", "Messi"),
+    "c罗": ("Cristiano Ronaldo", "Al Nassr", "Ronaldo"),
+    "c 罗": ("Cristiano Ronaldo", "Al Nassr", "Ronaldo"),
+    "cristiano ronaldo": ("Cristiano Ronaldo", "Al Nassr", "Ronaldo"),
+    "哈兰德": ("Erling Haaland", "Manchester City", "Haaland"),
+    "haaland": ("Erling Haaland", "Manchester City", "Haaland"),
+    "姆巴佩": ("Kylian Mbappe", "Paris Saint Germain", "Mbappe"),
+    "mbappe": ("Kylian Mbappe", "Paris Saint Germain", "Mbappe"),
+    "贝林厄姆": ("Jude Bellingham", "Real Madrid", "Bellingham"),
+    "bellingham": ("Jude Bellingham", "Real Madrid", "Bellingham"),
+    "凯恩": ("Harry Kane", "Bayern Munich", "Kane"),
+    "kane": ("Harry Kane", "Bayern Munich", "Kane"),
+    "萨拉赫": ("Mohamed Salah", "Liverpool", "Salah"),
+    "salah": ("Mohamed Salah", "Liverpool", "Salah"),
+    "维尼修斯": ("Vinicius Junior", "Real Madrid", "Vinicius"),
+    "vinicius": ("Vinicius Junior", "Real Madrid", "Vinicius"),
+    "莱万": ("Robert Lewandowski", "Barcelona", "Lewandowski"),
+    "lewandowski": ("Robert Lewandowski", "Barcelona", "Lewandowski"),
+    "本泽马": ("Karim Benzema", "Al-Ittihad", "Benzema"),
+    "benzema": ("Karim Benzema", "Al-Ittihad", "Benzema"),
+}
+
+SEASON = 2024  # 免费版能查的最新赛季（免费版仅开放 2022~2024）
+
 def player_stats(query: str) -> str:
-    """查球员实时数据（API-Football），返回最近赛季的进球/助攻等结构化数据"""
+    """查球员赛季数据（API-Football 免费版，仅 2022-2024 历史赛季，非实时）"""
     api_key = os.getenv("API_FOOTBALL_KEY")
     if not api_key:
-        return "未配置 API_FOOTBALL_KEY，无法查询球员实时数据"
+        return "未配置 API_FOOTBALL_KEY，无法查询球员数据"
+    key = query.strip().lower()
+    info = PLAYER_INFO.get(key)
+    if not info:
+        return f"未收录球员：{query}（当前仅支持梅西、C罗、哈兰德等热门球星）"
+    full_name, team_name, search_name = info
     try:
         import requests
         headers = {"x-apisports-key": api_key}
         base = "https://v3.football.api-sports.io"
-        # 1. 搜球员，拿 id 和基本信息
-        r1 = requests.get(f"{base}/players", headers=headers, params={"search": query}, timeout=30)
-        players = r1.json().get("response", [])
-        if not players:
-            return f"未找到球员：{query}"
-        p = players[0]["player"]
-        pid, name, age = p["id"], p["name"], p.get("age", "?")
-        # 2. 查当前赛季（2026）统计
-        r2 = requests.get(f"{base}/players", headers=headers, params={"id": pid, "season": 2026}, timeout=30)
-        blocks = r2.json().get("response", [])
-        if not blocks:
-            return f"{name}（{age}岁）：暂无 2026 赛季数据"
-        lines = [f"{name}（{age}岁）2026 赛季统计："]
-        for b in blocks:
+        # 1. 搜球队拿 team id（连字符替换为空格，API 不接受连字符）
+        r1 = requests.get(f"{base}/teams", headers=headers, params={"search": team_name.replace("-", " ")}, timeout=30)
+        r1.raise_for_status()
+        d1 = r1.json()
+        if d1.get("errors") or not d1.get("results"):
+            return f"未找到球队：{team_name}"
+        team_id = d1["response"][0]["team"]["id"]
+        # 2. 用 team id + 姓氏查球员该赛季统计
+        r2 = requests.get(f"{base}/players", headers=headers, params={"team": team_id, "season": SEASON, "search": search_name}, timeout=30)
+        r2.raise_for_status()
+        d2 = r2.json()
+        if d2.get("errors"):
+            return f"球员数据接口报错：{d2['errors']}"
+        if not d2.get("results"):
+            return f"{full_name}：{SEASON} 赛季暂无数据"
+        p = d2["response"][0]["player"]
+        name, age = p.get("name", full_name), p.get("age", "?")
+        lines = [f"{name}（{age}岁）{SEASON} 赛季统计（免费数据源仅支持到 2024 赛季，非实时）："]
+        for b in d2["response"]:
             for stat in b.get("statistics", []):
                 league = stat.get("league", {}).get("name", "?")
                 apps = stat.get("games", {}).get("appearences", 0)
@@ -192,7 +233,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "player_stats",
-            "description": "查询球员的实时比赛数据（进球数、助攻数等，来自足球数据 API）。用户问球员进了多少球、数据统计时使用。",
+            "description": "查询球员的历史赛季数据（进球数、助攻数，来自足球数据 API，仅支持 2022-2024 赛季、非实时）。用户问球员进球/助攻统计时使用。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -218,12 +259,16 @@ CURRENT_DATE = datetime.now().strftime("%Y年%m月%d日")
 SYSTEM = (
     f"今天是{CURRENT_DATE}。"
     "你是一位足球知识专家，回答足球相关问题。"
-    "明显与足球无关的问题，礼貌说明你只回答足球问题。"
-    "你可以用自己的足球知识回答；但涉及精确数据（冠军归属、具体年份、数字统计）时，"
-    "先查本地知识库，知识库有就以知识库为准。"
-    "本地知识库没有、或涉及最新信息（转会、退役、最新赛果）时，联网搜索确认。"
-    "注意你的知识可能过时（例如 2026 年美加墨世界杯已于 2026 年举行），时效性事实以工具结果为准。"
-    "对答案不确定时，先联网搜索确认；实在查不到再说不知道，绝不编造。"
+    "回答规则："
+    "直接回答用户当前这条消息的问题，不要反问，不要以'如果你想了解别的'之类的邀请式结尾；"
+    "每一轮都把用户最新消息当作独立问题，不要假设它在延续或回应上一轮话题，历史对话只是背景参考；"
+    "明显与足球无关的问题，简短礼貌拒绝即可。"
+    "涉及具体事实时，用对应工具查询，不要凭记忆编造："
+    "A. 冠军归属、比赛规则、球员成就 → 查本地知识库（lookup_football）；"
+    "B. 球员的进球数、助攻等数据 → 查球员数据（player_stats，注意仅历史赛季、非实时）；"
+    "C. 转会、退役、最新赛果等 → 联网搜索（web_search）。"
+    "查询时把相对时间（如'上届'）换算成具体年份；注意 2026 年美加墨世界杯已于 2026 年举行。"
+    "严格基于工具查询结果回答；工具查不到就说不确定，绝不编造数字。"
 )
 
 # ===== agent 节点：思考——直接答，还是发起工具调用 =====
@@ -243,22 +288,33 @@ def agent_node(state: State) -> dict:
 
     if msg.tool_calls:                           # 模型返回的是"调用指令"
         call = msg.tool_calls[0]
-        args = json.loads(call.function.arguments)
-        return {"tool_call": {"name": call.function.name, "query": args["query"]}}
+        try:
+            args = json.loads(call.function.arguments or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        # 兼容模型偶尔不按 schema 用别的参数名（如 player/metric）
+        query = args.get("query") or args.get("player") or state["question"]
+        return {"tool_call": {"name": call.function.name, "query": query}}
     return {"answer": msg.content, "tool_call": {}}   # 模型直接给出最终回答
+
+# ===== 工具执行：统一入口，供 tool 节点和流式接口复用 =====
+def _execute_tool(name: str, query: str) -> str:
+    if name == "web_search":
+        return web_search(query)
+    if name == "player_stats":
+        return player_stats(query)
+    # 默认走本地知识库；查不到就联网兜底，不依赖模型二次决策
+    result = lookup_db(query)
+    if result == "资料库里没找到":
+        return web_search(query)
+    return result
+
 
 # ===== tool 节点：执行——真正干活的是代码 =====
 def tool_node(state: State) -> dict:
     name = state["tool_call"].get("name", "")
     query = state["tool_call"].get("query", "")
-    if name == "web_search":
-        result = web_search(query)
-    elif name == "player_stats":
-        result = player_stats(query)
-    else:
-        result = lookup_db(query)
-        if result == "资料库里没找到":
-            result = web_search(query)  # 本地查不到，自动联网兜底，不再依赖模型二次决策
+    result = _execute_tool(name, query)
     return {"tool_result": f"查到的资料：{result}", "tool_call": {}}
 
 # ===== 条件边：函数管判断，图管跳转 =====
@@ -280,6 +336,57 @@ def build_app():
     return graph.compile()
 
 app = build_app()
+
+
+# ===== 流式对话：完整工具循环 + 最终流式生成（与命令行 /chat 完全一致） =====
+def stream_chat(question: str, history: list):
+    """执行工具循环（非流式决策），最后一跳流式生成答案。
+
+    这样流式接口与命令行走相同的工具选择逻辑，避免"两次调用"的脆弱设计
+    导致模型把工具调用以文本输出（<tool_call>...）或复读输入。
+    """
+    messages = [{"role": "system", "content": SYSTEM}] + list(history)
+    pending = question
+
+    for _ in range(3):  # 最多 3 轮工具调用，防死循环
+        msgs = list(messages)
+        if pending:
+            msgs.append({"role": "user", "content": pending})
+        resp = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=msgs,
+            tools=TOOLS,
+        )
+        msg = resp.choices[0].message
+        if not msg.tool_calls:
+            # 模型决定直接回答 → 流式生成最终答案
+            stream = client.chat.completions.create(
+                model="deepseek-chat", messages=msgs, stream=True,
+            )
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
+            return
+        call = msg.tool_calls[0]
+        try:
+            args = json.loads(call.function.arguments or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        query = args.get("query") or args.get("player") or question
+        result = _execute_tool(call.function.name, query)
+        # 回填工具调用与结果，供下一轮模型观察
+        messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump()]})
+        messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+        pending = ""
+
+    # 兜底：工具循环耗尽仍无答案时，直接流式回答
+    stream = client.chat.completions.create(
+        model="deepseek-chat", messages=messages, stream=True,
+    )
+    for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
+
 
 if __name__ == "__main__":
     if not os.getenv("DEEPSEEK_API_KEY"):
